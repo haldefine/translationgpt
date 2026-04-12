@@ -1,0 +1,10 @@
+services:
+  translationgpt:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    image: haldefine/translationgpt
+    container_name: translationgpt_service
+    restart: unless-stopped
