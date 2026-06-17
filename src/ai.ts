@@ -72,7 +72,7 @@ async function callTextModel(
   const useThinking = modelName === models.hard.name;
   const response = await textModel.messages.create({
     model: modelName,
-    // max_tokens: useThinking ? 8192 : 2048,
+    max_tokens: useThinking ? 8192 : 2048,
     system: systemPrompt,
     messages: [{ role: "user", content: userMessage }],
     ...(useThinking ? { thinking: { type: "adaptive" } } : {}),
