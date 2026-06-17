@@ -19,8 +19,8 @@ type AskGPTDetails = FilterWordDetails | CorrectWordDetails;
 
 export const models = {
   // lite: { name: "claude-haiku-4-5-20251001", credits: 5 },
-  lite: { name: "claude-sonnet-4-6", credits: 5 },
-  hard: { name: "claude-sonnet-4-6", credits: 10 },
+  lite: { name: "claude-sonnet-4-6", thinking: false, credits: 5 },
+  hard: { name: "claude-sonnet-4-6", thinking: true, credits: 10 },
   images: { name: "gpt-image-1", credits: 20 },
 } as const;
 
@@ -69,7 +69,7 @@ async function callTextModel(
   systemPrompt: string,
   userMessage: string,
 ): Promise<string> {
-  const useThinking = modelName === models.hard.name;
+  const useThinking = models[modelName].thinking;
   const response = await textModel.messages.create({
     model: modelName,
     max_tokens: useThinking ? 8192 : 2048,
