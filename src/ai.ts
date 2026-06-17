@@ -65,7 +65,7 @@ async function withRetry<T>(
 }
 
 async function callTextModel(
-  modelName: { name: string; thinking?: boolean },
+  model: { name: string; thinking?: boolean },
   systemPrompt: string,
   userMessage: string,
 ): Promise<string> {
