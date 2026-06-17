@@ -65,17 +65,16 @@ async function withRetry<T>(
 }
 
 async function callTextModel(
-  modelName: string,
+  modelName: { name: string; thinking?: boolean },
   systemPrompt: string,
   userMessage: string,
 ): Promise<string> {
-  const useThinking = models[modelName].thinking;
   const response = await textModel.messages.create({
-    model: modelName,
-    max_tokens: useThinking ? 8192 : 2048,
+    model: model.name,
+    max_tokens: model.thinking ? 8192 : 2048,
     system: systemPrompt,
     messages: [{ role: "user", content: userMessage }],
-    ...(useThinking ? { thinking: { type: "adaptive" } } : {}),
+    ...(model.thinking ? { thinking: { type: "adaptive" } } : {}),
   });
   const block = response.content.find((b) => b.type === "text");
   if (!block || block.type !== "text") throw new Error("No text response");
@@ -90,7 +89,7 @@ async function internalAskGPT(
   return await withRetry(async () => {
     try {
       let query: string;
-      let modelName: string;
+      let model;
       let question: string;
       let zodSchema: z.ZodTypeAny | undefined;
 
@@ -109,7 +108,7 @@ async function internalAskGPT(
         "reason": "[reason for skipping the word]",
         "skip_word": true | false
         }`;
-        modelName = models.lite.name;
+        model = models.lite;
         zodSchema = z.object({
           reason: z.string(),
           skip_word: z.boolean(),
@@ -129,7 +128,7 @@ async function internalAskGPT(
         {
         "corrected_word": "[corrected word]"
         }`;
-        modelName = models.lite.name;
+        model = models.lite;
         zodSchema = z.object({
           corrected_word: z.string(),
         });
@@ -137,17 +136,17 @@ async function internalAskGPT(
       } else if (action === "correct") {
         query =
           'Review the following text for mistakes. If none, reply "Ошибок нет". Otherwise, provide the corrected version and briefly explain each mistake in Russian. Also suggest optional improvements to make the text sound more natural. Do not use any formatting in your response.';
-        modelName = models.hard.name;
+        model = models.hard;
         question = content;
       } else if (action === "explain") {
         query = `Explain in Russian the hardest parts of the sentence for a language learner: grammar, idioms, phraseological units, fixed constructions. Skip anything obvious. Do not use any formatting in your response.`;
-        modelName = models.hard.name;
+        model = models.hard;
         question = content;
       } else {
         throw new Error(`Invalid action: ${action}`);
       }
 
-      const responseContent = await callTextModel(modelName, query, question);
+      const responseContent = await callTextModel(model, query, question);
       if (zodSchema)
         return zodSchema.parse(JSON.parse(stripJsonFences(responseContent)));
       return responseContent;
@@ -200,7 +199,7 @@ Respond with a JSON object only, no markdown fences:
 }`;
 
     const responseContent = await callTextModel(
-      models.lite.name,
+      models.lite,
       systemPrompt,
       `Word: ${word}`,
     );
