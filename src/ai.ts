@@ -23,6 +23,10 @@ export const models = {
   images: { name: "gpt-image-1", credits: 20 },
 } as const;
 
+function stripJsonFences(text: string): string {
+  return text.replace(/^```(?:json)?\s*\n?/, "").replace(/\n?```\s*$/, "").trim();
+}
+
 async function withRetry<T>(
   operation: () => Promise<T>,
   retries = 3,
@@ -41,10 +45,7 @@ async function withRetry<T>(
         err?.message?.includes("500") ||
         err?.message?.includes("Internal Server Error");
 
-      const isJsonError =
-        err?.message?.includes("Unexpected token '`'");
-
-      if (is500 || isJsonError) {
+      if (is500) {
         console.log(`Retrying AI call (attempt ${i + 1}/${retries})...`);
         await new Promise((resolve) => setTimeout(resolve, 500 * (i + 1)));
         continue;
@@ -139,7 +140,7 @@ async function internalAskGPT(
       }
 
       const responseContent = await callTextModel(modelName, query, question);
-      if (zodSchema) return zodSchema.parse(JSON.parse(responseContent));
+      if (zodSchema) return zodSchema.parse(JSON.parse(stripJsonFences(responseContent)));
       return responseContent;
     } catch (e) {
       console.log(e);
@@ -190,7 +191,7 @@ Respond with a JSON object only, no markdown fences:
 
     const responseContent = await callTextModel(models.lite.name, systemPrompt, `Word: ${word}`);
     console.log(responseContent);
-    return schema.parse(JSON.parse(responseContent));
+    return schema.parse(JSON.parse(stripJsonFences(responseContent)));
   });
 }
 
