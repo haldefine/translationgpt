@@ -8,13 +8,7 @@ import {
   session,
   SessionFlavor,
 } from "grammy";
-import {
-  Conversation,
-  ConversationFlavor,
-  conversations,
-  createConversation,
-} from "@grammyjs/conversations";
-import { fmt, pre, code, TextWithEntities, bold } from "@grammyjs/parse-mode";
+import { fmt, code, TextWithEntities, bold } from "@grammyjs/parse-mode";
 import askGPT, { generateImage, processWord, models } from "./ai.ts";
 import { getRemainingCredits } from "./rate-limiter.ts";
 import process from "node:process";
@@ -25,31 +19,19 @@ interface SessionData {
   example?: string;
 }
 
-type MyContext = Context &
-  ConversationFlavor<Context & SessionFlavor<SessionData>> &
-  SessionFlavor<SessionData>;
+type MyContext = Context & SessionFlavor<SessionData>;
+
 const bot = new Bot<MyContext>(process.env.BOT_TOKEN!);
 
-const Lang = {
-  ru: "Russian",
-  en: "English",
-  de: "German",
-} as const;
 const AllModes = [
-  "ru -> de",
-  "de -> ru",
-  "ru -> en",
-  "en -> ru",
   "Исправление",
   "Объяснение",
-  "Другой язык",
   "en - словарь",
   "de - словарь",
 ];
 const ModesKeyboard = Keyboard.from([
-  AllModes.slice(0, 4),
-  AllModes.slice(4, 7),
-  AllModes.slice(7),
+  AllModes.slice(0, 2),
+  AllModes.slice(2),
 ]).resized();
 
 bot.command("start", selectMode);
@@ -65,7 +47,6 @@ bot.command("credits", (ctx) => {
       `Использовано: ${used}/1000\n` +
       `Доступно: ${remaining}/1000\n\n` +
       `Стоимость операций:\n` +
-      `• Перевод: ${models.lite.credits} кредитов\n` +
       `• Словарь: ${models.lite.credits} кредитов\n` +
       `• Исправление: ${models.hard.credits} кредитов\n` +
       `• Объяснение: ${models.hard.credits} кредитов`
@@ -78,8 +59,6 @@ bot.use(
     },
   })
 );
-bot.use(conversations());
-bot.use(createConversation(selectLanguageAndTranslate));
 
 bot.on("message:text", async (ctx) => {
   const initialText = ctx.message.text;
@@ -98,38 +77,19 @@ bot.on("message:text", async (ctx) => {
     let keyboard;
 
     switch (ctx.session.mode) {
-      case "ru -> de":
-      case "ru -> en":
-      case "en -> ru":
-      case "de -> ru": {
-        const [fromLang, toLang] = ctx.session.mode.split(" -> ");
-        const from =
-          fromLang in Lang ? Lang[fromLang as keyof typeof Lang] : fromLang;
-        const to = toLang in Lang ? Lang[toLang as keyof typeof Lang] : toLang;
-
-        try {
-          response = await askGPT(userId, "translate", initialText, {
-            from,
-            to,
-          });
-        } catch (e: any) {
-          return ctx.reply(e.message);
-        }
-        break;
-      }
       case "Исправление": {
         try {
-          response = await askGPT(userId, "correct", initialText);
-        } catch (e: any) {
-          return ctx.reply(e.message);
+          response = await askGPT(userId, "correct", initialText) as string;
+        } catch (e) {
+          return ctx.reply(e instanceof Error ? e.message : String(e));
         }
         break;
       }
       case "Объяснение": {
         try {
-          response = await askGPT(userId, "explain", initialText);
-        } catch (e: any) {
-          return ctx.reply(e.message);
+          response = await askGPT(userId, "explain", initialText) as string;
+        } catch (e) {
+          return ctx.reply(e instanceof Error ? e.message : String(e));
         }
         break;
       }
@@ -156,31 +116,30 @@ bot.on("message:text", async (ctx) => {
           ctx.session.example = examples;
           response = fmt`${bold}слово:${bold} ${code}${corrected_word}${code}\n\n${bold}перевод:${bold} ${code}${word_translation}${code}\n\n${bold}примеры:${bold}\n${code}${examples}${code}\n\n${bold}переводы:${bold}\n${code}${examples_translation}${code}\n\n${bold}сложность:${bold} ${language_level}`;
           keyboard = new InlineKeyboard().text("📸");
-        } catch (e: any) {
+        } catch (e) {
           console.log(e);
-          return ctx.reply(e.message);
+          return ctx.reply(e instanceof Error ? e.message : String(e));
         }
         break;
       }
-      case "Другой язык":
-        return await ctx.conversation.enter("selectLanguageAndTranslate");
       default:
         return selectMode(ctx);
     }
 
-    await ctx.reply((response as any).text || response, {
+    await ctx.reply((response as TextWithEntities).text || (response as string), {
       reply_markup: keyboard,
-      entities: (response as any).entities || undefined,
+      entities: (response as TextWithEntities).entities || undefined,
     });
   }
 });
+
 bot.callbackQuery("📸", async (ctx) => {
   const image = await generateImage(
     ctx.from!.id,
     ctx.session.text!,
     ctx.session.example!
   );
-  const fileToSend = new InputFile(image, "image");
+  const fileToSend = new InputFile(image as Buffer, "image");
   await ctx.replyWithPhoto(fileToSend);
 });
 
@@ -196,29 +155,4 @@ bot.catch((err) => {
 
 function selectMode(ctx: MyContext) {
   return ctx.reply("Выберите режим в меню", { reply_markup: ModesKeyboard });
-}
-
-async function selectLanguageAndTranslate(
-  conversation: Conversation<MyContext, MyContext>,
-  ctx: MyContext
-) {
-  await ctx.reply("На какой язык перевести?");
-  const nextCtx = (await conversation.wait()) as MyContext;
-
-  const initialText = ctx.session.text;
-  const lang = nextCtx.message?.text;
-  const userId = nextCtx.from?.id;
-
-  if (!initialText || !lang) return nextCtx.reply("Error: No text provided");
-  if (!userId) return nextCtx.reply("Error: Unable to identify user");
-
-  try {
-    const result = await conversation.external(() =>
-      askGPT(userId, "translate", initialText, { lang })
-    );
-    await nextCtx.reply(result);
-  } catch (e: any) {
-    nextCtx.reply(e.message);
-    console.log(e);
-  }
 }

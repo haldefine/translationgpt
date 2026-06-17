@@ -1,35 +1,25 @@
+import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { z } from "zod";
 import { Buffer } from "node:buffer";
-import { zodResponseFormat } from "openai/helpers/zod";
 import process from "node:process";
 import { withRateLimit } from "./rate-limiter.ts";
 
 const imagesModel = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY,
 });
-// const textModel = new OpenAI({
-//   apiKey: process.env.NOVITA_API_KEY,
-//   baseURL: "https://api.novita.ai/openai",
-// });
 
-const textModel = new OpenAI({
-  apiKey: process.env.DEEPSEEK_API_KEY,
-  baseURL: "https://api.deepseek.com",
+const textModel = new Anthropic({
+  apiKey: process.env.ANTHROPIC_API_KEY,
 });
 
-type TranslateDetails = { from: string; to: string } | { lang: string };
 type FilterWordDetails = { fromLang: string };
 type CorrectWordDetails = { fromLang: string };
-
-type AskGPTDetails = TranslateDetails | FilterWordDetails | CorrectWordDetails;
+type AskGPTDetails = FilterWordDetails | CorrectWordDetails;
 
 export const models = {
-  lite: { name: "deepseek-chat", reasoning: "low", credits: 5 },
-  // lite: { name: "zai-org/glm-4.7", reasoning: "high", credits: 5 },
-  // lite: { name: "minimax/minimax-m2.1", reasoning: "low", credits: 5 },
-  // lite: { name: "deepseek/deepseek-v3.2", reasoning: "low", credits: 5 },
-  hard: { name: "deepseek-reasoner", reasoning: "high", credits: 10 },
+  lite: { name: "claude-haiku-4-5-20251001", credits: 5 },
+  hard: { name: "claude-sonnet-4-6", credits: 10 },
   images: { name: "gpt-image-1", credits: 20 },
 } as const;
 
@@ -40,28 +30,23 @@ async function withRetry<T>(
   for (let i = 0; i < retries; i++) {
     try {
       return await operation();
-    } catch (error: any) {
+    } catch (error) {
       const isLastAttempt = i === retries - 1;
       if (isLastAttempt) throw error;
 
-      // Check for 500 error
+      const err = error as { status?: number; response?: { status?: number }; message?: string };
       const is500 =
-        error?.status === 500 ||
-        error?.response?.status === 500 ||
-        error?.message?.includes("500") ||
-        error?.message?.includes("Internal Server Error");
+        err?.status === 500 ||
+        err?.response?.status === 500 ||
+        err?.message?.includes("500") ||
+        err?.message?.includes("Internal Server Error");
 
-      // Check for specific JSON error
       const isJsonError =
-        error?.message?.includes(
-          "Unexpected token '`', \"```json { \"... is not valid JSON",
-        ) || error?.message?.includes("Unexpected token '`'");
+        err?.message?.includes("Unexpected token '`'");
 
       if (is500 || isJsonError) {
         console.log(`Retrying AI call (attempt ${i + 1}/${retries})...`);
-        // wait before retry (exponential backoff)
-        const delay = 500 * (i + 1);
-        await new Promise((resolve) => setTimeout(resolve, delay));
+        await new Promise((resolve) => setTimeout(resolve, 500 * (i + 1)));
         continue;
       }
       throw error;
@@ -70,31 +55,37 @@ async function withRetry<T>(
   throw new Error("Unreachable");
 }
 
-/**
- * Internal function performing the actual API call without rate limiting
- */
+async function callTextModel(
+  modelName: string,
+  systemPrompt: string,
+  userMessage: string,
+): Promise<string> {
+  const useThinking = modelName === models.hard.name;
+  const response = await textModel.messages.create({
+    model: modelName,
+    max_tokens: useThinking ? 8192 : 2048,
+    system: systemPrompt,
+    messages: [{ role: "user", content: userMessage }],
+    ...(useThinking ? { thinking: { type: "adaptive" } } : {}),
+  });
+  const block = response.content.find((b) => b.type === "text");
+  if (!block || block.type !== "text") throw new Error("No text response");
+  return block.text;
+}
+
 async function internalAskGPT(
-  action: "translate" | "correct" | "explain" | "filter_word" | "correct_word",
+  action: "correct" | "explain" | "filter_word" | "correct_word",
   content: string,
   details?: AskGPTDetails,
-): Promise<any> {
+): Promise<unknown> {
   return await withRetry(async () => {
     try {
-      let query;
-      let model;
-      let question;
-      let zodSchema;
-      if (action === "translate") {
-        if (details && "from" in details && "to" in details) {
-          query = `Translate the following text from ${details.from} to ${details.to}. Please respond with the translation only. If the text is a single word, write all meanings of the word.`;
-        } else if (details && "lang" in details) {
-          query = `Translate the following text to ${details.lang}. Please respond with the translation only. If the text is a single word, write all meanings of the word.`;
-        } else {
-          query = `Translate the following text. Please respond with the translation only. If the text is a single word, write all meanings of the word.`;
-        }
-        model = models.lite;
-        question = content;
-      } else if (action === "filter_word") {
+      let query: string;
+      let modelName: string;
+      let question: string;
+      let zodSchema: z.ZodTypeAny | undefined;
+
+      if (action === "filter_word") {
         const filterDetails = details as FilterWordDetails;
         query = `# Make a decision should I learn this word using anki.
         ## Skip this word in case:
@@ -102,16 +93,14 @@ async function internalAskGPT(
         - Word is not in ${filterDetails.fromLang} language.
         - Word is a name, for example: Emma, Sam.
         - Impossible to recognize what this word means in ${filterDetails.fromLang}.
-        
+
         # Response Format
-        The response should be formatted as a JSON object with the following structure:
-        \`\`\`json
+        Respond with a JSON object only, no markdown fences:
         {
         "reason": "[reason for skipping the word]",
         "skip_word": true | false
-        }
-        \`\`\``;
-        model = models.lite;
+        }`;
+        modelName = models.lite.name;
         zodSchema = z.object({
           reason: z.string(),
           skip_word: z.boolean(),
@@ -120,57 +109,38 @@ async function internalAskGPT(
       } else if (action === "correct_word") {
         const correctDetails = details as CorrectWordDetails;
         query = `Correct the ${correctDetails.fromLang} word.
-        
+
         # Steps
-        
-        1. Correct the word if it not correct ${correctDetails.fromLang} word. 
+        1. Correct the word if it not correct ${correctDetails.fromLang} word.
         2. Add an article if it's a noun.
-        3. Convert the word to it's base or dictionary form.
-        
+        3. Convert the word to its base or dictionary form.
+
         # Output Format
-        
-        The response should be formatted as a JSON object with the following structure:
-        \`\`\`json
+        Respond with a JSON object only, no markdown fences:
         {
-        "corrected_word": "[corrected word]",
-        }
-        \`\`\``;
-        model = models.lite;
+        "corrected_word": "[corrected word]"
+        }`;
+        modelName = models.lite.name;
         zodSchema = z.object({
           corrected_word: z.string(),
         });
         question = `Word: "${content}"`;
       } else if (action === "correct") {
         query =
-          'Review the following text for any mistakes. If no mistakes are found, simply state "Ошибок нету". If mistakes are present, provide the corrected sentence in the original language and explain each mistake in Russian. Do not use any formatting in your response.';
-        model = models.hard;
+          'Review the following text for mistakes. If none, reply "Ошибок нет". Otherwise, provide the corrected version and briefly explain each mistake in Russian. Also suggest optional improvements to make the text sound more natural. Do not use any formatting in your response.';
+        modelName = models.hard.name;
         question = content;
       } else if (action === "explain") {
-        query = `Explain in Russian the following sentence, and why it is written this way. Explain the grammar of the sentence. Do not use any formatting in your response.`;
-        model = models.hard;
+        query = `Explain in Russian the hardest parts of the sentence for a language learner: grammar, idioms, phraseological units, fixed constructions. Skip anything obvious. Do not use any formatting in your response.`;
+        modelName = models.hard.name;
         question = content;
       } else {
         throw new Error(`Invalid action: ${action}`);
       }
-      const response = await textModel.chat.completions.create({
-        model: model.name,
-        messages: [
-          { role: "system", content: query },
-          { role: "user", content: question },
-        ],
-        ...(zodSchema
-          ? {
-              response_format: {
-                // ...zodResponseFormat(zodSchema, "response"),
-                type: "json_object",
-              },
-            }
-          : {}),
-      });
-      const responseContent = response.choices[0].message.content;
-      if (!responseContent) throw new Error("Empty response");
+
+      const responseContent = await callTextModel(modelName, query, question);
       if (zodSchema) return zodSchema.parse(JSON.parse(responseContent));
-      else return responseContent;
+      return responseContent;
     } catch (e) {
       console.log(e);
       throw e;
@@ -178,34 +148,21 @@ async function internalAskGPT(
   });
 }
 
-/**
- * Public wrapper that applies rate limiting
- */
 export default async function askGPT(
   userId: number,
-  action: "translate" | "correct" | "explain" | "filter_word" | "correct_word",
+  action: "correct" | "explain" | "filter_word" | "correct_word",
   content: string,
   details?: AskGPTDetails,
-): Promise<any> {
-  // Determine the cost based on action
-  let model;
-  if (action === "correct" || action === "explain") {
-    model = models.hard;
-  } else {
-    model = models.lite;
-  }
+): Promise<unknown> {
+  const model = action === "correct" || action === "explain" ? models.hard : models.lite;
 
-  const result = await withRateLimit(userId, model.credits, async () => {
-    const response = await internalAskGPT(action, content, details);
-    return response;
+  return await withRateLimit(userId, model.credits, async () => {
+    return await internalAskGPT(action, content, details);
   });
-
-  return result;
 }
 
 async function getAnkiCard(word: string, fromLang: string, toLang: string) {
   return await withRetry(async () => {
-    // # Examples: can be kept shorter or same
     const schema = z.object({
       corrected_word: z.string(),
       word_translation: z.string(),
@@ -214,41 +171,25 @@ async function getAnkiCard(word: string, fromLang: string, toLang: string) {
       language_level: z.string(),
     });
 
-    const response = await textModel.chat.completions.create({
-      model: models.lite.name,
-      reasoning_effort: models.lite.reasoning,
-      messages: [
-        {
-          role: "system",
-          content: `Your goal is to create the best learning card for this word.  
+    const systemPrompt = `Your goal is to create the best learning card for this word.
 # Steps:
-1. "corrected_word": Correct the word if it is not a correct ${fromLang} word, convert the word to its dictionary form, and add an article if needed.  
-2. "word_translation": Translate the ${fromLang} word to ${toLang}. If the word has multiple meanings, provide a translation for each distinct meaning.  
-3. "examples": Provide ${fromLang} example sentences for the word usage. Separate examples with new line. 
-4. "examples_translation": Translate the examples into ${toLang}. Separate examples with new line. 
-5. "language_level": Evaluate the language level of this word depending on how often it occurs (A1-C2) 
+1. "corrected_word": Correct the word if it is not a correct ${fromLang} word, convert the word to its dictionary form, and add an article if needed.
+2. "word_translation": Translate the ${fromLang} word to ${toLang}. If the word has multiple meanings, provide a translation for each distinct meaning.
+3. "examples": Provide ${fromLang} example sentences for the word usage. Separate examples with new line.
+4. "examples_translation": Translate the examples into ${toLang}. Separate examples with new line.
+5. "language_level": Evaluate the language level of this word depending on how often it occurs (A1-C2)
 # Output Format
-The response should be formatted as a JSON object with the following structure:
+Respond with a JSON object only, no markdown fences:
 {
 "corrected_word": string,
 "word_translation": string,
 "examples": string,
 "examples_translation": string,
 "language_level": string
-}
-`,
-        },
-        { role: "user", content: `Word: ${word}` },
-      ],
-      response_format: {
-        // ...zodResponseFormat(schema, "response"),
-        type: "json_object",
-      },
-    });
-    const responseContent = response.choices[0].message.content;
-    if (!responseContent) throw new Error("Empty response");
-    console.log(response.choices[0].message);
+}`;
 
+    const responseContent = await callTextModel(models.lite.name, systemPrompt, `Word: ${word}`);
+    console.log(responseContent);
     return schema.parse(JSON.parse(responseContent));
   });
 }
@@ -258,24 +199,19 @@ export async function generateImage(
   word: string,
   example: string,
 ) {
-  const response = await withRateLimit(
-    userId,
-    models.images.credits,
-    async () => {
-      return await withRetry(async () => {
-        const response = await imagesModel.images.generate({
-          prompt: `Draw an image that will be used on an Anki card to learn this word. Do not draw this word in the image, but only its association.
+  return await withRateLimit(userId, models.images.credits, async () => {
+    return await withRetry(async () => {
+      const response = await imagesModel.images.generate({
+        prompt: `Draw an image that will be used on an Anki card to learn this word. Do not draw this word in the image, but only its association.
         Word: ${word}
         Usage example: ${example}`,
-          size: "1024x1024",
-          model: models.images.name,
-          quality: "low",
-        });
-        return Buffer.from(response.data?.[0].b64_json!, "base64");
+        size: "1024x1024",
+        model: models.images.name,
+        quality: "low",
       });
-    },
-  );
-  return response;
+      return Buffer.from(response.data?.[0].b64_json!, "base64");
+    });
+  });
 }
 
 export async function processWord(
@@ -284,17 +220,14 @@ export async function processWord(
   fromLang: string,
   force?: boolean,
 ) {
-  const result = await withRateLimit(userId, models.lite.credits, async () => {
+  return await withRateLimit(userId, models.lite.credits, async () => {
     if (!force) {
-      const skip_word_resp = (await internalAskGPT("filter_word", lemma, {
-        fromLang,
-      })) as { skip_word: boolean; reason?: string };
-      if (skip_word_resp.skip_word) return "Word is skipped";
+      const skipResp = (await internalAskGPT("filter_word", lemma, { fromLang })) as {
+        skip_word: boolean;
+        reason?: string;
+      };
+      if (skipResp.skip_word) return "Word is skipped";
     }
-
-    const card = await getAnkiCard(lemma, fromLang, "Russian");
-    return card;
+    return await getAnkiCard(lemma, fromLang, "Russian");
   });
-
-  return result;
 }
