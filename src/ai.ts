@@ -18,13 +18,17 @@ type CorrectWordDetails = { fromLang: string };
 type AskGPTDetails = FilterWordDetails | CorrectWordDetails;
 
 export const models = {
-  lite: { name: "claude-haiku-4-5-20251001", credits: 5 },
+  // lite: { name: "claude-haiku-4-5-20251001", credits: 5 },
+  lite: { name: "claude-sonnet-4-6", credits: 5 },
   hard: { name: "claude-sonnet-4-6", credits: 10 },
   images: { name: "gpt-image-1", credits: 20 },
 } as const;
 
 function stripJsonFences(text: string): string {
-  return text.replace(/^```(?:json)?\s*\n?/, "").replace(/\n?```\s*$/, "").trim();
+  return text
+    .replace(/^```(?:json)?\s*\n?/, "")
+    .replace(/\n?```\s*$/, "")
+    .trim();
 }
 
 async function withRetry<T>(
@@ -38,7 +42,11 @@ async function withRetry<T>(
       const isLastAttempt = i === retries - 1;
       if (isLastAttempt) throw error;
 
-      const err = error as { status?: number; response?: { status?: number }; message?: string };
+      const err = error as {
+        status?: number;
+        response?: { status?: number };
+        message?: string;
+      };
       const is500 =
         err?.status === 500 ||
         err?.response?.status === 500 ||
@@ -64,7 +72,7 @@ async function callTextModel(
   const useThinking = modelName === models.hard.name;
   const response = await textModel.messages.create({
     model: modelName,
-    max_tokens: useThinking ? 8192 : 2048,
+    // max_tokens: useThinking ? 8192 : 2048,
     system: systemPrompt,
     messages: [{ role: "user", content: userMessage }],
     ...(useThinking ? { thinking: { type: "adaptive" } } : {}),
@@ -140,7 +148,8 @@ async function internalAskGPT(
       }
 
       const responseContent = await callTextModel(modelName, query, question);
-      if (zodSchema) return zodSchema.parse(JSON.parse(stripJsonFences(responseContent)));
+      if (zodSchema)
+        return zodSchema.parse(JSON.parse(stripJsonFences(responseContent)));
       return responseContent;
     } catch (e) {
       console.log(e);
@@ -155,7 +164,8 @@ export default async function askGPT(
   content: string,
   details?: AskGPTDetails,
 ): Promise<unknown> {
-  const model = action === "correct" || action === "explain" ? models.hard : models.lite;
+  const model =
+    action === "correct" || action === "explain" ? models.hard : models.lite;
 
   return await withRateLimit(userId, model.credits, async () => {
     return await internalAskGPT(action, content, details);
@@ -189,7 +199,11 @@ Respond with a JSON object only, no markdown fences:
 "language_level": string
 }`;
 
-    const responseContent = await callTextModel(models.lite.name, systemPrompt, `Word: ${word}`);
+    const responseContent = await callTextModel(
+      models.lite.name,
+      systemPrompt,
+      `Word: ${word}`,
+    );
     console.log(responseContent);
     return schema.parse(JSON.parse(stripJsonFences(responseContent)));
   });
@@ -223,7 +237,9 @@ export async function processWord(
 ) {
   return await withRateLimit(userId, models.lite.credits, async () => {
     if (!force) {
-      const skipResp = (await internalAskGPT("filter_word", lemma, { fromLang })) as {
+      const skipResp = (await internalAskGPT("filter_word", lemma, {
+        fromLang,
+      })) as {
         skip_word: boolean;
         reason?: string;
       };
