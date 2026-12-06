@@ -9,7 +9,7 @@ const openai = new OpenAI({
 const speechFile = path.resolve("./speech.mp3");
 
 const mp3 = await openai.audio.speech.create({
-  model: "tts-1-hd",
+  model: "gpt-4o-mini-tts",
   voice: "nova",
   input: "der Wagen",
   // speed: 0.8,

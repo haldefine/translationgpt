@@ -111,10 +111,16 @@ bot.on("message:text", async (ctx) => {
             examples,
             examples_translation,
             language_level,
+            plural,
+            verb_forms,
           } = result;
 
           ctx.session.example = examples;
           response = fmt`${bold}слово:${bold} ${code}${corrected_word}${code}\n\n${bold}перевод:${bold} ${code}${word_translation}${code}\n\n${bold}примеры:${bold}\n${code}${examples}${code}\n\n${bold}переводы:${bold}\n${code}${examples_translation}${code}\n\n${bold}сложность:${bold} ${language_level}`;
+          if (plural)
+            response = fmt`${response}\n\n${bold}мн. число:${bold} ${code}${plural}${code}`;
+          if (verb_forms)
+            response = fmt`${response}\n\n${bold}формы глагола:${bold} ${code}${verb_forms}${code}`;
           keyboard = new InlineKeyboard().text("📸");
         } catch (e) {
           console.log(e);

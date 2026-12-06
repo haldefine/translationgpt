@@ -19,9 +19,9 @@ type AskGPTDetails = FilterWordDetails | CorrectWordDetails;
 
 export const models = {
   // lite: { name: "claude-haiku-4-5-20251001", credits: 5 },
-  lite: { name: "claude-sonnet-4-6", thinking: false, credits: 5 },
-  hard: { name: "claude-sonnet-4-6", thinking: true, credits: 10 },
-  images: { name: "gpt-image-1", credits: 20 },
+  lite: { name: "claude-sonnet-5-5", thinking: false, credits: 5 },
+  hard: { name: "claude-sonnet-5-5", thinking: true, credits: 10 },
+  images: { name: "gpt-image-2.6-flare", credits: 20 },
 } as const;
 
 function stripJsonFences(text: string): string {
@@ -69,13 +69,17 @@ async function callTextModel(
   systemPrompt: string,
   userMessage: string,
 ): Promise<string> {
-  const response = await textModel.messages.create({
+  const response = await textModel.beta.messages.create({
     model: model.name,
-    max_tokens: model.thinking ? 8192 : 2048,
+    max_tokens: model.thinking ? 16000 : 2048,
     system: systemPrompt,
     messages: [{ role: "user", content: userMessage }],
-    ...(model.thinking ? { thinking: { type: "adaptive" } } : {}),
-  });
+    // Sonnet 5.5 rejects {type: "disabled"}; "between_tools" is its no-thinking mode.
+    thinking: { type: model.thinking ? "adaptive" : "between_tools" },
+    betas: ["server-side-fallback-2026-07-01"],
+    fallbacks: "default",
+  } as unknown as Anthropic.Beta.MessageCreateParamsNonStreaming);
+  if (response.stop_reason === "refusal") throw new Error("Model refused the request");
   const block = response.content.find((b) => b.type === "text");
   if (!block || block.type !== "text") throw new Error("No text response");
   return block.text;
@@ -179,6 +183,8 @@ async function getAnkiCard(word: string, fromLang: string, toLang: string) {
       examples: z.string(),
       examples_translation: z.string(),
       language_level: z.string(),
+      plural: z.string(),
+      verb_forms: z.string(),
     });
 
     const systemPrompt = `Your goal is to create the best learning card for this word.
@@ -188,6 +194,8 @@ async function getAnkiCard(word: string, fromLang: string, toLang: string) {
 3. "examples": Provide ${fromLang} example sentences for the word usage. Separate examples with new line.
 4. "examples_translation": Translate the examples into ${toLang}. Separate examples with new line.
 5. "language_level": Evaluate the language level of this word depending on how often it occurs (A1-C2)
+6. "plural": If the word is a noun that has a plural form, give the plural form (with article if the language uses articles). Otherwise an empty string.
+7. "verb_forms": If the word is an irregular, strong, separable or otherwise hard verb, give its key forms (for German: 3rd person singular present, Präteritum, Perfekt with auxiliary; for English: past simple, past participle). Otherwise an empty string.
 # Output Format
 Respond with a JSON object only, no markdown fences:
 {
@@ -195,7 +203,9 @@ Respond with a JSON object only, no markdown fences:
 "word_translation": string,
 "examples": string,
 "examples_translation": string,
-"language_level": string
+"language_level": string,
+"plural": string,
+"verb_forms": string
 }`;
 
     const responseContent = await callTextModel(
